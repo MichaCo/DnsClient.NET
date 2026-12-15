@@ -53,7 +53,9 @@ namespace DnsClient.Tests
                 ResourceRecordType.DS,
                 ResourceRecordType.CERT,
                 ResourceRecordType.CDS,
-                ResourceRecordType.CDNS
+                ResourceRecordType.CDNS,
+                ResourceRecordType.SVCB,
+                ResourceRecordType.HTTPS
             };
 
             foreach (var t in types)

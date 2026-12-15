@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using DnsClient.Internal;
 using DnsClient.Protocol;
 using DnsClient.Protocol.Options;
 
@@ -186,6 +187,11 @@ namespace DnsClient
 
                 case ResourceRecordType.CDNS: //60
                     result = ResolveCdnsKeyRecord(info);
+                    break;
+
+                case ResourceRecordType.SVCB: // 64
+                case ResourceRecordType.HTTPS: // 65
+                    result = ResolveServiceBindingRecord(info);
                     break;
 
                 case ResourceRecordType.SPF: // 99
@@ -404,6 +410,79 @@ namespace DnsClient
             var algorithm = _reader.ReadByte();
             var publicKey = _reader.ReadBytesToEnd(startIndex, info.RawDataLength).ToArray();
             return new CdnsKeyRecord(info, flags, protocol, algorithm, publicKey);
+        }
+
+        // SVCB and HTTPS share the same wire format, see https://www.rfc-editor.org/rfc/rfc9460#section-2.2
+        // Clients MUST consider an RR malformed if:
+        // * the end of the RDATA occurs within a SvcParam.
+        // * SvcParamKeys are not in strictly increasing numeric order.
+        // * the SvcParamValue for an SvcParamKey does not have the expected format.
+        // If any RRs are malformed, the client MUST reject the entire RRSet and fall back to non-SVCB connection establishment.
+        // A malformed record is returned as UnknownRecord so that the rest of the response can still be used.
+        // Other records of the same RRSet are not changed, rejecting the RRSet is up to the caller.
+        private DnsResourceRecord ResolveServiceBindingRecord(ResourceRecordInfo info)
+        {
+            var rawData = _reader.PeekBytes(info.RawDataLength);
+            var endIndex = _reader.Index + info.RawDataLength;
+
+            // 2 bytes priority and at least 1 byte for the root label.
+            if (info.RawDataLength < 3)
+            {
+                return CreateMalformedServiceBindingRecord(info, rawData, endIndex, "the record data is too short");
+            }
+
+            var priority = _reader.ReadUInt16NetworkOrder();
+            var targetName = _reader.ReadDnsName();
+
+            var parameters = new List<SvcParameter>();
+            int previousKey = -1;
+            while (_reader.Index < endIndex)
+            {
+                if (endIndex - _reader.Index < 4)
+                {
+                    return CreateMalformedServiceBindingRecord(info, rawData, endIndex, "the end of the record data occurs within a SvcParam");
+                }
+
+                var key = _reader.ReadUInt16NetworkOrder();
+                var length = _reader.ReadUInt16NetworkOrder();
+                var keyName = SvcParameter.GetKeyName((SvcParameterKey)key);
+
+                if (key <= previousKey)
+                {
+                    return CreateMalformedServiceBindingRecord(info, rawData, endIndex, $"SvcParam '{keyName}' is not in strictly increasing order");
+                }
+
+                if (_reader.Index + length > endIndex)
+                {
+                    return CreateMalformedServiceBindingRecord(info, rawData, endIndex, $"the value length {length} of SvcParam '{keyName}' exceeds the record data");
+                }
+
+                var parameter = new SvcParameter((SvcParameterKey)key, _reader.ReadBytes(length).ToArray());
+                if (!parameter.HasValidValue())
+                {
+                    return CreateMalformedServiceBindingRecord(info, rawData, endIndex, $"the value of SvcParam '{keyName}' does not have the expected format");
+                }
+
+                parameters.Add(parameter);
+                previousKey = key;
+            }
+
+            return info.RecordType == ResourceRecordType.HTTPS
+                ? new HttpsRecord(info, priority, targetName, parameters)
+                : new SvcbRecord(info, priority, targetName, parameters);
+        }
+
+        private UnknownRecord CreateMalformedServiceBindingRecord(ResourceRecordInfo info, ArraySegment<byte> rawData, int endIndex, string reason)
+        {
+            Logging.LoggerFactory?.CreateLogger(typeof(DnsRecordFactory).FullName)?.LogDebug(
+                "Malformed {0} record for {1}, {2}. Returning the record as UnknownRecord.",
+                info.RecordType,
+                info.DomainName,
+                reason);
+
+            // Skip the remaining record data, the reader index never exceeds endIndex here.
+            _reader.Advance(endIndex - _reader.Index);
+            return new UnknownRecord(info, rawData.ToArray());
         }
 
         private UriRecord ResolveUriRecord(ResourceRecordInfo info)
