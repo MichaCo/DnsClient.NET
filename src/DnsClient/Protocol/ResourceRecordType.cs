@@ -253,6 +253,20 @@ namespace DnsClient.Protocol
         /// <seealso href="https://https://tools.ietf.org/html/rfc7344">RFC 7344</seealso>
         CDNS = 60,
 
+        /// <summary>
+        /// SVCB rfc9460, a general purpose service binding record.
+        /// </summary>
+        /// <seealso href="https://www.rfc-editor.org/rfc/rfc9460">RFC 9460</seealso>
+        /// <seealso cref="SvcbRecord"/>
+        SVCB = 64,
+
+        /// <summary>
+        /// HTTPS rfc9460, a service binding record for the https and http schemes.
+        /// </summary>
+        /// <seealso href="https://www.rfc-editor.org/rfc/rfc9460#section-9">RFC 9460</seealso>
+        /// <seealso cref="HttpsRecord"/>
+        HTTPS = 65,
+
 
 
         /// <summary>

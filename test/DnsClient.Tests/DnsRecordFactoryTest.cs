@@ -731,5 +731,284 @@ H+L10KwE7wqqmkxwfib5kwgNyrlXtx0=
 
             Assert.Equal(data, result);
         }
+
+        private static byte[] HexToBytes(string hex)
+        {
+            hex = hex.Replace(" ", string.Empty);
+            return Enumerable.Range(0, hex.Length / 2)
+                .Select(x => Convert.ToByte(hex.Substring(x * 2, 2), 16))
+                .ToArray();
+        }
+
+        private T GetServiceBindingRecord<T>(ResourceRecordType type, string hex)
+            where T : SvcbRecord
+        {
+            var data = HexToBytes(hex);
+            var factory = GetFactory(data);
+            var info = new ResourceRecordInfo("example.com", type, QueryClass.IN, 0, data.Length);
+
+            return Assert.IsType<T>(factory.GetRecord(info));
+        }
+
+        // Test vectors from https://www.rfc-editor.org/rfc/rfc9460#appendix-D
+        [Fact]
+        public void DnsRecordFactory_HttpsRecord_AliasMode()
+        {
+            // example.com. HTTPS 0 foo.example.com.
+            var result = GetServiceBindingRecord<HttpsRecord>(
+                ResourceRecordType.HTTPS,
+                "0000 03666f6f076578616d706c6503636f6d00");
+
+            Assert.Equal(0, result.Priority);
+            Assert.True(result.IsAliasMode);
+            Assert.Equal("foo.example.com.", result.TargetName.Value);
+            Assert.Empty(result.Parameters);
+            Assert.Equal("example.com. 0 IN HTTPS 0 foo.example.com.", result.ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_ServiceModeUseOwnerName()
+        {
+            // example.com. SVCB 1 .
+            var result = GetServiceBindingRecord<SvcbRecord>(ResourceRecordType.SVCB, "0001 00");
+
+            Assert.Equal(1, result.Priority);
+            Assert.False(result.IsAliasMode);
+            Assert.Equal(".", result.TargetName.Value);
+            Assert.Empty(result.Parameters);
+            Assert.Equal("example.com. 0 IN SVCB 1 .", result.ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_Port()
+        {
+            // example.com. SVCB 16 foo.example.com. port=53
+            var result = GetServiceBindingRecord<SvcbRecord>(
+                ResourceRecordType.SVCB,
+                "0010 03666f6f076578616d706c6503636f6d00 0003 0002 0035");
+
+            Assert.Equal(16, result.Priority);
+            Assert.Equal((ushort)53, result.Port);
+            Assert.Equal("example.com. 0 IN SVCB 16 foo.example.com. port=53", result.ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_UnknownKey()
+        {
+            // example.com. SVCB 1 foo.example.com. key667=hello
+            var result = GetServiceBindingRecord<SvcbRecord>(
+                ResourceRecordType.SVCB,
+                "0001 03666f6f076578616d706c6503636f6d00 029b 0005 68656c6c6f");
+
+            var parameter = Assert.Single(result.Parameters);
+            Assert.Equal((SvcParameterKey)667, parameter.Key);
+            Assert.Equal("key667", parameter.KeyName);
+            Assert.Equal(Encoding.ASCII.GetBytes("hello"), parameter.Value);
+            Assert.Equal("example.com. 0 IN SVCB 1 foo.example.com. key667=hello", result.ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_UnknownKeyEscaped()
+        {
+            // example.com. SVCB 1 foo.example.com. key667="hello\210qoo"
+            var result = GetServiceBindingRecord<SvcbRecord>(
+                ResourceRecordType.SVCB,
+                "0001 03666f6f076578616d706c6503636f6d00 029b 0009 68656c6c6fd2716f6f");
+
+            Assert.Equal("key667=hello\\210qoo", Assert.Single(result.Parameters).ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_IPv6Hints()
+        {
+            // example.com. SVCB 1 foo.example.com. ipv6hint="2001:db8::1,2001:db8::53:1"
+            var result = GetServiceBindingRecord<SvcbRecord>(
+                ResourceRecordType.SVCB,
+                "0001 03666f6f076578616d706c6503636f6d00 0006 0020 20010db8000000000000000000000001 20010db8000000000000000000530001");
+
+            Assert.Equal(new[] { IPAddress.Parse("2001:db8::1"), IPAddress.Parse("2001:db8::53:1") }, result.IPv6Hints);
+            Assert.Empty(result.IPv4Hints);
+            Assert.Equal("example.com. 0 IN SVCB 1 foo.example.com. ipv6hint=2001:db8::1,2001:db8::53:1", result.ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_IPv6HintMappedIPv4()
+        {
+            // example.com. SVCB 1 example.com. ipv6hint="::ffff:198.51.100.100"
+            var result = GetServiceBindingRecord<SvcbRecord>(
+                ResourceRecordType.SVCB,
+                "0001 076578616d706c6503636f6d00 0006 0010 00000000000000000000ffffc6336464");
+
+            Assert.Equal(IPAddress.Parse("::ffff:198.51.100.100"), Assert.Single(result.IPv6Hints));
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_MandatoryAlpnIPv4Hint()
+        {
+            // example.com. SVCB 16 foo.example.org. ( alpn=h2,h3-19 mandatory=ipv4hint,alpn ipv4hint=192.0.2.1 )
+            var result = GetServiceBindingRecord<SvcbRecord>(
+                ResourceRecordType.SVCB,
+                "0010 03666f6f076578616d706c65036f726700 0000 0004 00010004 0001 0009 026832 0568332d3139 0004 0004 c0000201");
+
+            Assert.Equal(new[] { SvcParameterKey.Alpn, SvcParameterKey.IPv4Hint }, result.Mandatory);
+            Assert.Equal(new[] { "h2", "h3-19" }, result.Alpn);
+            Assert.Equal(IPAddress.Parse("192.0.2.1"), Assert.Single(result.IPv4Hints));
+            Assert.Equal(
+                "example.com. 0 IN SVCB 16 foo.example.org. mandatory=alpn,ipv4hint alpn=h2,h3-19 ipv4hint=192.0.2.1",
+                result.ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_AlpnEscaped()
+        {
+            // example.com. SVCB 16 foo.example.org. alpn="f\\\\oo\\,bar,h2"
+            var result = GetServiceBindingRecord<SvcbRecord>(
+                ResourceRecordType.SVCB,
+                "0010 03666f6f076578616d706c65036f726700 0001 000c 08665c6f6f2c626172 026832");
+
+            Assert.Equal(new[] { "f\\oo,bar", "h2" }, result.Alpn);
+            Assert.Equal("alpn=f\\\\\\\\oo\\\\,bar,h2", Assert.Single(result.Parameters).ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_HttpsRecord_Cloudflare()
+        {
+            // cloudflare.com. HTTPS 1 . alpn=h3,h2 ipv4hint=104.16.132.229,104.16.133.229 ipv6hint=2606:4700::6810:84e5,2606:4700::6810:85e5
+            var result = GetServiceBindingRecord<HttpsRecord>(
+                ResourceRecordType.HTTPS,
+                "0001000001000602683302683200040008681084e5681085e500060020260647000000000000000000681084e5260647000000000000000000681085e5");
+
+            Assert.Equal(new[] { "h3", "h2" }, result.Alpn);
+            Assert.False(result.NoDefaultAlpn);
+            Assert.Null(result.Port);
+            Assert.Null(result.Ech);
+            Assert.Equal(2, result.IPv4Hints.Count);
+            Assert.Equal(2, result.IPv6Hints.Count);
+            Assert.Equal(
+                "example.com. 0 IN HTTPS 1 . alpn=h3,h2 ipv4hint=104.16.132.229,104.16.133.229 ipv6hint=2606:4700::6810:84e5,2606:4700::6810:85e5",
+                result.ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_HttpsRecord_EchNoDefaultAlpnOhttp()
+        {
+            // example.com. HTTPS 1 . no-default-alpn ech=AQID ohttp
+            var result = GetServiceBindingRecord<HttpsRecord>(
+                ResourceRecordType.HTTPS,
+                "0001 00 0002 0000 0005 0003 010203 0008 0000");
+
+            Assert.True(result.NoDefaultAlpn);
+            Assert.True(result.Ohttp);
+            Assert.Equal(new byte[] { 1, 2, 3 }, result.Ech);
+            Assert.Equal("example.com. 0 IN HTTPS 1 . no-default-alpn ech=AQID ohttp", result.ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_DohPath()
+        {
+            // _dns.example.com. SVCB 1 dns.example.com. alpn=h2 dohpath=/dns-query{?dns}
+            var result = GetServiceBindingRecord<SvcbRecord>(
+                ResourceRecordType.SVCB,
+                "0001 03646e73076578616d706c6503636f6d00 0001 0003 026832 0007 0010 2f646e732d71756572797b3f646e737d");
+
+            Assert.Equal("/dns-query{?dns}", result.DohPath);
+            Assert.Equal("example.com. 0 IN SVCB 1 dns.example.com. alpn=h2 dohpath=/dns-query{?dns}", result.ToString());
+        }
+
+        [Fact]
+        public void SvcParameter_InvalidKnownValueIsEscaped()
+        {
+            // port with 3 bytes instead of 2, only possible when created manually as the factory rejects it.
+            var parameter = new SvcParameter(SvcParameterKey.Port, Encoding.ASCII.GetBytes("ABC"));
+
+            Assert.Equal("port=ABC", parameter.ToString());
+        }
+
+        [Theory]
+        [InlineData("0001 00 0003 0002 01bb 0003 0002 0050", "duplicate key")]
+        [InlineData("0001 00 0003 0002 01bb 0001 0003 026832", "keys out of order")]
+        [InlineData("0001 00 0000 0000", "mandatory empty")]
+        [InlineData("0001 00 0000 0003 000100", "mandatory odd length")]
+        [InlineData("0001 00 0000 0004 00040001 0001 0003 026832 0004 0004 c0000201", "mandatory keys out of order")]
+        [InlineData("0001 00 0000 0002 0000", "mandatory contains mandatory")]
+        [InlineData("0001 00 0001 0000", "alpn empty")]
+        [InlineData("0001 00 0001 0003 036832", "alpn-id exceeds the value")]
+        [InlineData("0001 00 0001 0004 026832 00", "alpn-id empty")]
+        [InlineData("0001 00 0002 0001 00", "no-default-alpn not empty")]
+        [InlineData("0001 00 0003 0003 414243", "port with 3 bytes")]
+        [InlineData("0001 00 0004 0000", "ipv4hint empty")]
+        [InlineData("0001 00 0004 0005 c000020101", "ipv4hint not a multiple of 4")]
+        [InlineData("0001 00 0006 0004 20010db8", "ipv6hint not a multiple of 16")]
+        [InlineData("0001 00 0008 0001 00", "ohttp not empty")]
+        [InlineData("0001 00 0001 000a 026832", "alpn length exceeds the record data")]
+        [InlineData("0001 00 0001", "end of the record data within a SvcParam")]
+        [InlineData("0001", "record data too short for priority and target name")]
+        public void DnsRecordFactory_SvcbRecord_Malformed(string hex, string reason)
+        {
+            // RFC 9460 2.2: the client MUST reject malformed RRs, returned as UnknownRecord with the raw data.
+            var data = HexToBytes(hex);
+            var factory = GetFactory(data);
+            var info = new ResourceRecordInfo("example.com", ResourceRecordType.HTTPS, QueryClass.IN, 0, data.Length);
+
+            var result = factory.GetRecord(info);
+
+            var unknown = Assert.IsType<UnknownRecord>(result);
+            Assert.True(data.SequenceEqual(unknown.Data), reason);
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_UnknownKeysAndEchAreNotValidated()
+        {
+            // ech=AQID dohpath=/ key65000 (empty)
+            var result = GetServiceBindingRecord<SvcbRecord>(
+                ResourceRecordType.SVCB,
+                "0001 00 0005 0003 010203 0007 0001 2f fde8 0000");
+
+            Assert.Equal("example.com. 0 IN SVCB 1 . ech=AQID dohpath=/ key65000", result.ToString());
+        }
+
+        [Fact]
+        public void DnsRecordFactory_SvcbRecord_MalformedDoesNotAffectNextRecord()
+        {
+            // A malformed SVCB record (alpn length points into the next record) followed by an A record.
+            var data = HexToBytes("0001 00 0001 0003 c0000201");
+            var factory = GetFactory(data);
+            var svcbInfo = new ResourceRecordInfo("example.com", ResourceRecordType.SVCB, QueryClass.IN, 0, 7);
+            var aInfo = new ResourceRecordInfo("example.com", ResourceRecordType.A, QueryClass.IN, 0, 4);
+
+            var svcb = Assert.IsType<UnknownRecord>(factory.GetRecord(svcbInfo));
+            var a = Assert.IsType<ARecord>(factory.GetRecord(aInfo));
+
+            Assert.Equal(data.Take(7), svcb.Data);
+            Assert.Equal(IPAddress.Parse("192.0.2.1"), a.Address);
+        }
+
+        [Fact]
+        public void DnsRecordFactory_HttpsRecord_LargeAlpn()
+        {
+            // 32767 alpn-ids with 1 byte each, the largest possible value.
+            var alpn = Enumerable.Repeat(new byte[] { 1, (byte)'a' }, 32767).SelectMany(p => p).ToArray();
+            var data = new List<byte> { 0, 1, 0, 0, 1, (byte)(alpn.Length >> 8), (byte)alpn.Length };
+            data.AddRange(alpn);
+
+            var factory = GetFactory(data.ToArray());
+            var info = new ResourceRecordInfo("example.com", ResourceRecordType.HTTPS, QueryClass.IN, 0, data.Count);
+
+            var result = Assert.IsType<HttpsRecord>(factory.GetRecord(info));
+
+            Assert.Equal(32767, result.Alpn.Count);
+        }
+
+        [Fact]
+        public void DnsRecordFactory_ServiceBindingRecordFilters()
+        {
+            var info = new ResourceRecordInfo("example.com", ResourceRecordType.SVCB, QueryClass.IN, 0, 0);
+            var svcb = new SvcbRecord(info, 1, DnsString.RootLabel, Array.Empty<SvcParameter>());
+            var https = new HttpsRecord(info, 1, DnsString.RootLabel, Array.Empty<SvcParameter>());
+            var records = new DnsResourceRecord[] { svcb, https };
+
+            Assert.Same(svcb, Assert.Single(records.SvcbRecords()));
+            Assert.Same(https, Assert.Single(records.HttpsRecords()));
+        }
     }
 }

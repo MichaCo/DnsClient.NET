@@ -240,6 +240,31 @@ namespace System.Linq
         }
 
         /// <summary>
+        /// Filters the elements of an <see cref="IEnumerable{T}"/> to return <see cref="SvcbRecord"/>s only.
+        /// <para>
+        /// <see cref="HttpsRecord"/>s are not included although <see cref="HttpsRecord"/> derives from <see cref="SvcbRecord"/>.
+        /// </para>
+        /// </summary>
+        /// <param name="records">The records.</param>
+        /// <returns>The list of <see cref="SvcbRecord"/>.</returns>
+        [CLSCompliant(false)]
+        public static IEnumerable<SvcbRecord> SvcbRecords(this IEnumerable<DnsResourceRecord> records)
+        {
+            return records.OfType<SvcbRecord>().Where(p => !(p is HttpsRecord));
+        }
+
+        /// <summary>
+        /// Filters the elements of an <see cref="IEnumerable{T}"/> to return <see cref="HttpsRecord"/>s only.
+        /// </summary>
+        /// <param name="records">The records.</param>
+        /// <returns>The list of <see cref="HttpsRecord"/>.</returns>
+        [CLSCompliant(false)]
+        public static IEnumerable<HttpsRecord> HttpsRecords(this IEnumerable<DnsResourceRecord> records)
+        {
+            return records.OfType<HttpsRecord>();
+        }
+
+        /// <summary>
         /// Filters the elements of an <see cref="IEnumerable{T}"/> to return <see cref="TlsaRecord"/>s only
         /// </summary>
         /// <param name="records"></param>

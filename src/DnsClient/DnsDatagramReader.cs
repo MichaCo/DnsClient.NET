@@ -155,6 +155,16 @@ namespace DnsClient
             return result;
         }
 
+        internal ArraySegment<byte> PeekBytes(int length)
+        {
+            if (_count < Index + length)
+            {
+                throw new DnsResponseParseException("Cannot read bytes.", _data.ToArray(), Index, length);
+            }
+
+            return new ArraySegment<byte>(_data.Array, _data.Offset + Index, length);
+        }
+
         public ArraySegment<byte> ReadBytesToEnd(int startIndex, int lengthOfRawData)
         {
             var bytesRead = Index - startIndex;
